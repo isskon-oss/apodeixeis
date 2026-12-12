@@ -141,7 +141,7 @@
   </div></details>
   <button id="bCloud" class="x" title="Συγχρονισμός με το cloud (Firebase)">☁ Cloud</button>
 </div>
-<div class="bar x" id="fmtbar">
+<div class="bar" id="fmtbar">
   <span style="color:#ddd;font-size:13px">Μορφοποίηση επιλεγμένου πεδίου:</span>
   <select id="fFont" title="Γραμματοσειρά"><option value="">Γραμματοσειρά…</option>
     <optgroup label="Χειρόγραφες (με ελληνικά)">
@@ -166,6 +166,8 @@
       <option value='"Comic Sans MS","Ink Free",cursive'>Comic Sans MS</option>
     </optgroup>
   </select>
+  <button id="fBigger" title="Μεγαλώνει τα γράμματα σε όλα τα πεδία και το κρατάει για κάθε νέα απόδειξη"><b>Α+</b> όλα</button>
+  <button id="fSmaller" title="Μικραίνει τα γράμματα σε όλα τα πεδία"><b>Α−</b> όλα</button>
   <button id="fLoad" title="Φόρτωση δικής σας γραμματοσειράς (.ttf, .otf, .woff, .woff2). Βεβαιωθείτε ότι υποστηρίζει ελληνικά.">＋ Γραμματοσειρά από αρχείο</button>
   <input type="file" id="fFile" accept=".ttf,.otf,.woff,.woff2" hidden>
   <label>Μέγεθος <input type="number" id="fSize" min="6" max="60" step="1"></label>
@@ -550,7 +552,7 @@ $('payType').addEventListener('change',()=>{$('pay').value=$('payType').value;})
 $('pay').addEventListener('input',syncPayType);
 function nextNo(pid){
   pid=pid||'';
-  const mx=DB.history.reduce((a,h)=>{if((h.pid||'')!==pid)return a;const n=parseInt(h.no,10);return isNaN(n)?a:Math.max(a,n);},0);
+  const mx=DB.history.reduce((a,h)=>{if((h.pid||'')!==pid||h.auto)return a;const n=parseInt(h.no,10);return isNaN(n)?a:Math.max(a,n);},0);
   let base;
   if(pid){const p=DB.presets.find(x=>x.pid===pid);base=p?(parseInt(p.next,10)||0):0;}
   else base=parseInt(DB.settings.next,10)||0;
@@ -573,6 +575,8 @@ function nextMonth(){
 }
 function save(silent,auto){
   const o=collect();
+  if(!o.pid){const p=DB.presets.find(x=>(x.addr||'').trim()&&(x.addr||'').trim()===(o.addr||'').trim());if(p){o.pid=p.pid;curPid=p.pid;}}
+  if(auto&&!o.pid)return false;
   if(!o.no.trim()){if(!auto)toast('Συμπληρώστε αριθμό απόδειξης');return false;}
   if(isNaN(parse(o.rent))){if(!auto)toast('Συμπληρώστε το ποσό του ενοικίου');return false;}
   const k=rk(o);
@@ -623,7 +627,7 @@ $('bSavePreset').addEventListener('click',()=>{
   const label=prompt('Όνομα καταχώρισης:',(o.payer+(o.prop?' – '+o.prop:'')).trim());
   if(!label)return;
   const p={label};PK.forEach(k=>p[k]=o[k]);
-  const i=DB.presets.findIndex(x=>x.label===label);
+  const i=DB.presets.findIndex(x=>x.label===label||(o.addr&&(x.addr||'').trim()===o.addr.trim()));
   if(i>=0){const old=DB.presets[i];p.pid=old.pid;p.next=old.next;p.nextFrom=old.nextFrom;DB.presets[i]=p;}
   else{p.pid='p:'+label;p.next=o.no;p.nextFrom=o.pFrom||'';DB.presets.push(p);}
   curPid=p.pid;
@@ -703,10 +707,14 @@ $('hFile').addEventListener('change',e=>{
     try{
       const j=JSON.parse(rd.result);
       if(!Array.isArray(j.history))throw 0;
-      j.history.forEach(h=>{const i=DB.history.findIndex(x=>rk(x)===rk(h));if(i>=0)DB.history[i]=h;else DB.history.push(h);});
-      (j.presets||[]).forEach(p=>{if(!p.pid)p.pid='p:'+p.label;if(!DB.presets.some(x=>x.label===p.label))DB.presets.push(p);});
-      DB.settings=Object.assign({},j.settings||{},DB.settings);
-      persist();cloudPushAll();renderPresets();renderHist();toast('Η εισαγωγή ολοκληρώθηκε');
+      clearTimeout(at);dirty=false;
+      if(!mergeIn(j)){toast('Το αντίγραφο είναι παλαιότερο από τα τρέχοντα δεδομένα και αγνοήθηκε');}
+      else{
+        afterMerge();cloudPushAll();fillProps();renderHist();
+        const h=DB.history.slice().sort((x,y)=>String(y.saved||'').localeCompare(String(x.saved||'')))[0];
+        if(h){apply(h);recalc();}
+        toast('Η εισαγωγή ολοκληρώθηκε · '+DB.history.length+' αποδείξεις');
+      }
     }catch(err){toast('Μη έγκυρο αρχείο αντιγράφου');}
     e.target.value='';
   };
@@ -947,6 +955,9 @@ async function doMirror(){
 }
 function mergeIn(j){
   let ch=false;if(!j||typeof j!=='object')return false;
+  const je=j.epoch||'',de=DB.epoch||'';
+  if(je<de)return false;
+  if(je>de){DB.history=j.history||[];DB.presets=j.presets||[];DB.trash=j.trash||[];DB.settings=Object.assign({},DB.settings,j.settings||{});DB.epoch=je;DB.presets.forEach(p=>{if(!p.pid)p.pid='p:'+p.label;});return true;}
   const tk=new Map();DB.trash.concat(j.trash||[]).forEach(h=>tk.set(rk(h),h));
   const gone=h=>tk.has(rk(h))&&(tk.get(rk(h)).deletedAt||'')>=(h.saved||'');
   if(tk.size!==DB.trash.length){DB.trash=[...tk.values()];ch=true;}
@@ -966,8 +977,29 @@ function mergeIn(j){
   Object.keys(js).forEach(k=>{if(DB.settings[k]==null||DB.settings[k]===''){DB.settings[k]=js[k];ch=true;}});
   return ch;
 }
+function repair(){
+  let ch=false;const nk=s=>String(s||'').trim().toLowerCase();
+  const keep=[];
+  DB.presets.forEach(p=>{
+    const k=keep.find(x=>nk(x.addr)&&nk(x.addr)===nk(p.addr));
+    if(!k){keep.push(p);return;}
+    const win=(/^p:/.test(k.pid)&&!/^p:/.test(p.pid))?p:k,lose=win===k?p:k;
+    DB.history.concat(DB.trash).forEach(h=>{if(h.pid===lose.pid)h.pid=win.pid;});
+    keep[keep.indexOf(k)]=win;ch=true;
+  });
+  DB.presets=keep;
+  DB.history.concat(DB.trash).forEach(h=>{if(!h.pid){const p=DB.presets.find(x=>nk(x.addr)&&nk(x.addr)===nk(h.addr));if(p){h.pid=p.pid;ch=true;}}});
+  const m=new Map();
+  DB.history.forEach(h=>{const k=rk(h),o=m.get(k);
+    if(!o){m.set(k,h);return;}
+    const better=(!!o.auto===!!h.auto)?((h.saved||'')>(o.saved||'')):!h.auto;
+    if(better)m.set(k,h);
+  });
+  if(m.size!==DB.history.length){DB.history=[...m.values()];ch=true;}
+  return ch;
+}
 function afterMerge(){
-  persist();renderPresets();if($('dHist').open){fillProps();renderHist();}
+  repair();persist();renderPresets();if($('dHist').open){fillProps();renderHist();}
   if(!touched&&!DB.history.some(h=>rk(h)===openKey)){const h=DB.history.slice().sort(byNewest)[0];if(h){apply(h);recalc();}}
 }
 async function readFolder(){
@@ -1002,7 +1034,20 @@ $('bSave').addEventListener('click',()=>{dirty=false;});
 
 document.addEventListener('click',e=>{const m=document.querySelector('.more');if(m&&m.open&&!e.target.closest('.more>summary'))m.open=false;});
 
+function scaleAll(f){
+  FMT_IDS.forEach(id=>{
+    const el=$(id),st=STYLES[id]=STYLES[id]||{};
+    const cur=st.fs||parseFloat(getComputedStyle(el).fontSize)||15;
+    const mx=el.tagName==='INPUT'?Math.floor((el.offsetHeight||parseFloat(el.style.height)||22)/1.15):60;
+    st.fs=Math.max(8,Math.min(mx,Math.round(cur*f)));paint(id);
+  });
+  syncFmt();DB.settings.styles=JSON.parse(JSON.stringify(STYLES));persist();onEdit();
+}
+$('fBigger').addEventListener('click',()=>scaleAll(1.12));
+$('fSmaller').addEventListener('click',()=>scaleAll(1/1.12));
+
 /* ---------- εκκίνηση ---------- */
+if(repair())persist();
 renderPresets();
 (function(){let lk='';try{lk=localStorage.getItem('apodeixeis_last')||'';}catch(e){}
   const h=DB.history.find(x=>rk(x)===lk);
